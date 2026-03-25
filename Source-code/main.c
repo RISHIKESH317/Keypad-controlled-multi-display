@@ -159,7 +159,7 @@ void runDotAlpha(){
 void runSegNum(){
 	volatile long i;
 	for(int j = 0; j < 10; j++){
-		for(int u = 0; u < 10; u++){         // renamed k→u to avoid clash
+		for(int u = 0; u < 10; u++){        
 			for(int t = 0; t < 4; t++){
 				out(0x00, 0xFF);
 				out(seg7num[j], 0xFE);
@@ -178,12 +178,11 @@ void runSegNum(){
 }
 
 // MODE 4: 7-SEG ALPHABETS
-// ── FIX: readKey checked inside t loop so no keypress is missed ──
 void runSegAlpha(){
 	volatile long i;
 	char key = 0;
 
-	for(int s = 0; s < N; s++){              // renamed k→s to avoid clash
+	for(int s = 0; s < N; s++){       
 		for(int t = 0; t < 100; t++){
 
 			out(0x00, 0xFF);
@@ -202,7 +201,7 @@ void runSegAlpha(){
 			out(seg7alpha[(s+3)%N], 0xF7);
 			for(i = 0; i < 000; i++);
 
-			// ── check key INSIDE t loop so every frame is checked ──
+			
 			key = readKey();
 			if(key != 0){ savedKey = key; return; }
 		}
