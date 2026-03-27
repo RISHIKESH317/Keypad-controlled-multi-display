@@ -1,12 +1,39 @@
 #include "head.h"
+void start(void){
+	DDRL = 0xFF;   // Port L -> output  (keypad rows)
+	DDRD = 0x00;   // Port D -> input   (keypad cols, external pull-down)
+	DDRF = 0xFF;   // Port F -> output  (dot-matrix anode / cols)
+	DDRK = 0xFF;   // Port K -> output  (dot-matrix cathode / rows)
+	DDRA = 0xFF;   // Port A -> output  (7-seg segment data)
+	DDRC = 0xFF;   // Port C -> output  (7-seg digit select)
+}
 
-// PORT REGISTERS
-volatile char *outl = (volatile char*)0x10B;
-volatile char *ind  = (volatile char*)0x29;
-volatile char *outf = (volatile char*)0x31;
-volatile char *outk = (volatile char*)0x108;
+void out(unsigned char seg, unsigned char sel){
+	PORTA = seg;
+	PORTC = sel;
+}
 
-// DOT MATRIX: NUMBERS 0-9
+unsigned char reverse(unsigned char b){
+	b = (b & 0xF0) >> 4 | (b & 0x0F) << 4;
+	b = (b & 0xCC) >> 2 | (b & 0x33) << 2;
+	b = (b & 0xAA) >> 1 | (b & 0x55) << 1;
+	return b;
+}
+
+void blankAll(void){
+
+	PORTK = 0xFF;
+	PORTF = 0x00;
+
+	out(0x00, 0xFF);
+
+	// FLUSH KEYPAD BUFFER
+	for(int i = 0; i < 5; i++){
+		readKey();
+	}
+}
+
+// Dot-matrix: numbers 0-9
 unsigned char digits[10][8] = {
 	{0x00,0x3C,0x42,0x42,0x42,0x42,0x42,0x3C}, // 0
 	{0x00,0x3E,0x08,0x08,0x08,0x08,0x18,0x08}, // 1
@@ -20,7 +47,7 @@ unsigned char digits[10][8] = {
 	{0x00,0x38,0x04,0x02,0x3E,0x42,0x42,0x3C}  // 9
 };
 
-// DOT MATRIX: ALPHABETS A-Z
+// Dot-matrix: alphabets A-Z
 unsigned char alphabet[26][8] = {
 	{0x00,0x42,0x42,0x42,0x7E,0x42,0x24,0x18}, // A
 	{0x00,0x7C,0x42,0x42,0x7C,0x42,0x42,0x7C}, // B
@@ -50,11 +77,22 @@ unsigned char alphabet[26][8] = {
 	{0x00,0x7E,0x40,0x20,0x18,0x04,0x02,0x7E}  // Z
 };
 
-// 7-SEG: NUMBERS
-unsigned char seg7num[] = {0x3F,0x06,0x5B,0x4F,0x66,0x6D,0x7D,0x07,0x7F,0x6F};
+// 7-seg: numbers 0-9
+unsigned char seg7num[10] = {
+	0x3F, // 0
+	0x06, // 1
+	0x5B, // 2
+	0x4F, // 3
+	0x66, // 4
+	0x6D, // 5
+	0x7D, // 6
+	0x07, // 7
+	0x7F, // 8
+	0x6F  // 9
+};
 
-// 7-SEG: ALPHABETS
-unsigned char seg7alpha[] = {
+// 7-seg: 14 supported alphabet letters
+unsigned char seg7alpha[N_ALPHA] = {
 	0x77, // A
 	0x7C, // b
 	0x39, // C
@@ -70,32 +108,44 @@ unsigned char seg7alpha[] = {
 	0x6D, // S
 	0x3E  // U
 };
-#define N 14
 
-// STATE
 int  numKey   = 0;
 int  mode     = 0;
 char savedKey = 0;
 
-// KEYPAD SCAN
-char readKey(){
+char readKey(void){
+
 	for(int row = 0; row < 4; row++){
-		*outl = (1 << row);
+
+		PORTL = (unsigned char)(1 << row);
+
 		for(long d = 0; d < 100; d++);
 
-		char col = *ind & 0x0F;
+		unsigned char col = PIND & 0x0F;
+
 		if(col != 0){
+
 			for(long d = 0; d < 1000; d++);
-			col = *ind & 0x0F;
+
+			col = PIND & 0x0F;
+
 			if(col == 0) continue;
 
 			int c = -1;
-			if     (col == 0x01) c = 0;
+
+			if(col == 0x01) c = 0;
 			else if(col == 0x02) c = 1;
 			else if(col == 0x04) c = 2;
 			else if(col == 0x08) c = 3;
 
-			while((*ind & 0x0F) != 0);
+			// SAFE RELEASE WAIT
+			long timeout = 60000;
+
+			while((PIND & 0x0F) != 0){
+				timeout--;
+				if(timeout == 0) break;
+			}
+
 			for(long d = 0; d < 1000; d++);
 
 			if(row == 0 && c == 0) return '1';
@@ -104,31 +154,28 @@ char readKey(){
 			if(row == 1 && c == 3) return 'B';
 		}
 	}
+
 	return 0;
 }
 
-// BLANK ALL
-void blankAll(){
-	*outk = 0xFF;
-	*outf = 0x00;
-	out(0x00, 0xFF);
-}
-
-// DOT MATRIX FRAME
 int dmFrame(unsigned char pattern[8]){
 	for(int row = 0; row < 8; row++){
-		*outk = 0xFF;
-		*outf = 0x00;
-		for(int x = 0; x < 100; x++);
 
-		*outf = pattern[row];
-		*outk = ~(1 << row);
+		PORTK = 0xFF;                            // blank before row switch
+		PORTF = 0x00;
+		for(int x = 0; x < 50; x++);            // blank gap  (original: 100->50 from working dm code)
 
-		for(long d = 0; d < 1000; d++);
+		// reverse() fixes horizontal mirror
+		// [7-row]   fixes vertical   flip
+		PORTF = reverse(pattern[7 - row]);       // anode column data (FIXED)
+		PORTK = (unsigned char)(~(1 << row));    // cathode row select (active-low)
 
-		*outk = 0xFF;
-		*outf = 0x00;
+		for(long d = 0; d < 200; d++);          // row on-time (from working dm code)
+
+		PORTK = 0xFF;                            // blank after row
+		PORTF = 0x00;
 	}
+
 	char k = readKey();
 	if(k != 0){
 		savedKey = k;
@@ -137,124 +184,170 @@ int dmFrame(unsigned char pattern[8]){
 	return 0;
 }
 
-// MODE 1: DOT MATRIX NUMBERS
-void runDotNum(){
-	for(int num = 0; num < 10; num++){
-		for(int t = 0; t < 1000; t++){
-			if(dmFrame(digits[num])) return;
-		}
-	}
-}
-
-// MODE 2: DOT MATRIX ALPHABETS
-void runDotAlpha(){
-	for(int letter = 0; letter < 26; letter++){
-		for(int t = 0; t < 1000; t++){
-			if(dmFrame(alphabet[letter])) return;
-		}
-	}
-}
-
-// MODE 3: 7-SEG NUMBERS 00-99
-void runSegNum(){
-	volatile long i;
-	for(int j = 0; j < 10; j++){
-		for(int u = 0; u < 10; u++){        
-			for(int t = 0; t < 4; t++){
-				out(0x00, 0xFF);
-				out(seg7num[j], 0xFE);
-				for(i = 0; i < 1000; i++);
-
-				out(0x00, 0xFF);
-				out(seg7num[u], 0xFD);
-				for(i = 0; i < 1000; i++);
-
-				out(0x00, 0xFF);
+void runDotNum(void){
+	while (1) {
+		for(int num = 0; num < 10; num++){
+			for(int t = 0; t < 20; t++){          // original hold count
+				if(dmFrame(digits[num])) return;
 			}
-			char key = readKey();
-			if(key != 0){ savedKey = key; return; }
 		}
 	}
 }
 
-// MODE 4: 7-SEG ALPHABETS
-void runSegAlpha(){
+
+void runDotAlpha(void){
+	while (1){
+		for(int letter = 0; letter < 26; letter++){
+			for(int t = 0; t < 10; t++){           // original hold count
+				if(dmFrame(alphabet[letter])) return;
+			}
+		}
+	}
+}
+
+
+void runSegNum(void){
+	volatile long i;
+	while (1){
+		for(int j = 0; j < 10; j++){
+			for(int u = 0; u < 10; u++){
+				for(int t = 0; t < 2; t++){          // original
+
+					out(0x00, 0xFF);
+					out(seg7num[j], 0xFE);
+					for(i = 0; i < 1000; i++);       // original
+
+					out(0x00, 0xFF);
+					out(seg7num[u], 0xFD);
+					for(i = 0; i < 1000; i++);       // original
+
+					out(0x00, 0xFF);
+				}
+				char key = readKey();
+				if(key != 0){ savedKey = key; return; }
+			}
+		}
+	}
+}
+
+void runSegAlpha(void){
 	volatile long i;
 	char key = 0;
+	int  s   = 0;
 
-	for(int s = 0; s < N; s++){       
-		for(int t = 0; t < 100; t++){
-
-			out(0x00, 0xFF);
-			out(seg7alpha[(s)%N],   0xFE);
-			for(i = 0; i < 1000; i++);
+	while(1){
+		for(int t = 0; t < 30; t++){             // original
 
 			out(0x00, 0xFF);
-			out(seg7alpha[(s+1)%N], 0xFD);
-			for(i = 0; i < 1000; i++);
+			out(seg7alpha[s % N_ALPHA],       0xFE);
+			for(i = 0; i < 180; i++);           // original
 
 			out(0x00, 0xFF);
-			out(seg7alpha[(s+2)%N], 0xFB);
-			for(i = 0; i < 1000; i++);
+			out(seg7alpha[(s + 1) % N_ALPHA], 0xFD);
+			for(i = 0; i < 180; i++);           // original
 
 			out(0x00, 0xFF);
-			out(seg7alpha[(s+3)%N], 0xF7);
-			for(i = 0; i < 000; i++);
+			out(seg7alpha[(s + 2) % N_ALPHA], 0xFB);
+			for(i = 0; i < 180; i++);           // original
 
-			
+			out(0x00, 0xFF);
+			out(seg7alpha[(s + 3) % N_ALPHA], 0xF7);
+			for(i = 0; i < 180; i++);           // original
+
 			key = readKey();
 			if(key != 0){ savedKey = key; return; }
 		}
+		s++;
+		if(s >= N_ALPHA) s = 0;                 // wrap around
 	}
 }
 
-int main (){
+
+int main(void){
+
 	start();
 	blankAll();
+
 	numKey   = 0;
 	mode     = 0;
 	savedKey = 0;
 
+	while(1){
 
-	while (1){
+		char key;
 
-		char key = savedKey ? savedKey : readKey();
-		savedKey = 0;
-
-		// Step 1: capture 1 or 2
-		if(key == '1' || key == '2'){
-			numKey = key;
-			continue ;
+		// Read saved or new key
+		if(savedKey){
+			key = savedKey;
+			savedKey = 0;
+		}
+		else{
+			key = readKey();
 		}
 
-		// Step 2: capture A or B after number
-		if(numKey != 0 && key != 0){
+		if(key == 0)
+		continue;
+
+		// STEP 1 — store 1 or 2
+		if(key == '1' || key == '2'){
+
+			numKey = key;
+			continue;
+		}
+
+		// STEP 2 — check A/B
+		if(numKey != 0){
+
 			if(key == 'A'){
-				mode = (numKey == '1') ? 1 : 2;
-				numKey = 0;
+
+				if(numKey == '1')
+				mode = 1;
+				else
+				mode = 2;
+
 			}
 			else if(key == 'B'){
-				mode = (numKey == '1') ? 3 : 4;
-				numKey = 0;
+
+				if(numKey == '1')
+				mode = 3;
+				else
+				mode = 4;
 			}
 			else{
+
 				numKey = 0;
-				continue ;
+				continue;
 			}
 
-			// Step 3: run selected mode
-			blankAll();
-
-			if     (mode == 1) runDotNum();
-			else if(mode == 2) runDotAlpha();
-			else if(mode == 3) runSegNum();
-			else if(mode == 4) runSegAlpha();
-
-			blankAll();
-
-			// Step 4: reset for next combo
-			mode   = 0;
 			numKey = 0;
+
+			// RUN MODE
+			blankAll();
+
+			switch(mode){
+
+				case 1:
+				runDotNum();
+				break;
+
+				case 2:
+				runDotAlpha();
+				break;
+
+				case 3:
+				runSegNum();
+				break;
+
+				case 4:
+				runSegAlpha();
+				break;
+			}
+
+			blankAll();
+
+			mode = 0;
 		}
 	}
+
+	return 0;
 }
